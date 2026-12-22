@@ -1,0 +1,43 @@
+@startuml ArbiterSDV_Sequence
+' ArbiterSDV — Step 2: UML Sequence Diagram (ALLOW & REJECT_WITH_REASON -> Re-plan)
+' References: SYS-REQ-002..011, IF-REQ-002..004, ARB-REQ-001..008, SWR-SOA-001, SWR-ARB-001..003, SWR-AGT-001..002
+
+title ArbiterSDV — Sequence Diagram (ALLOW & REJECT_WITH_REASON Re-plan Loop)
+autonumber
+
+actor "Fault / Telemetry\n(S1-S4)" as Environment
+participant "Adaptive Service Plane\n(Ubuntu VM - vsomeip)" as ServicePlane
+participant "Orchestrator Agent\n(MacBook - LangGraph)" as Agent
+participant "Ingress Gateway\n(Ubuntu VM - gRPC/mTLS)" as Gateway
+participant "Safety Arbiter\n(Ubuntu VM - C++ Policy)" as Arbiter
+participant "Audit Logger\n(JSONL + SHA-256)" as AuditLogger
+
+Environment -> ServicePlane : Inject fault / publish event (EG_01..04)
+ServicePlane --> Agent : Stream telemetry + seq + timestamp\n(SYS-REQ-003, ARB-REQ-007)
+Agent -> Agent : Diagnose & build ProposeAction\n(trace_id, schema_hash)
+
+loop Bounded Re-plan (retries <= MAX_RETRIES)
+    Agent -> Gateway : ProposeAction (IF-REQ-002, SWR-ARB-001)
+    Gateway -> Gateway : Verify mTLS/token & header schema_hash\n(SYS-REQ-007)
+
+    alt Schema Mismatch
+        Gateway --> Agent : REJECT_SCHEMA_MISMATCH (fail-closed)
+        Agent -> AuditLogger : Record rejected attempt
+    else Valid Auth & Hash
+        Gateway -> Arbiter : Evaluate(snapshot, request, counters)
+        Arbiter -> Arbiter : Short-circuit pipeline ARB-REQ-001..008
+
+        alt Verdict == REJECT_WITH_REASON
+            Arbiter -> AuditLogger : Log verdict + reason_code + retry_after_ms\n(IF-REQ-004)
+            Arbiter --> Agent : ArbiterVerdict(REJECT_WITH_REASON, retry_after_ms)
+            Agent -> Agent : Re-plan safe alternative / backoff\n(SWR-AGT-001)
+        else Verdict == ALLOW
+            Arbiter -> ServicePlane : Dispatch vsomeip RPC\n(ARB-REQ-008, SWR-SOA-001)
+            ServicePlane --> Arbiter : RPC Ack / Status
+            Arbiter -> AuditLogger : Log trace_id, verdict, post_state_hash\n(SYS-REQ-005)
+            Arbiter --> Agent : ArbiterVerdict(ALLOW, effective_state_snapshot)
+        end
+    end
+end
+
+@enduml

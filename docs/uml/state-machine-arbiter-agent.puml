@@ -1,0 +1,67 @@
+@startuml ArbiterSDV_State_Machine
+' ArbiterSDV — Detailed UML State Machine Diagram
+' Covers Orchestrator Agent Re-planning Lifecycle & Safety Arbiter Cooldown/Hysteresis Guards
+' References: SYS-REQ-004, SYS-REQ-006..011, ARB-REQ-003..008, SWR-AGT-001..002
+
+title ArbiterSDV — Orchestrator Agent & Safety Arbiter State Machine
+skinparam shadowing false
+
+state "Orchestrator Agent Lifecycle (MacBook - LangGraph)" as AgentState {
+    [*] --> Idle
+
+    Idle --> Observing : Telemetry Event / Fault (S1-S4)
+    Observing : Subscribe to EG_01..04
+    Observing : Read VehicleState & Thermal snapshots
+
+    Observing --> Diagnosing : Snapshot Fresh (age <= 500ms)
+    Observing --> Degraded : Stream STALE / Missing (Scenario S2)
+
+    Diagnosing : Correlate fault context
+    Diagnosing : Assign trace_id & schema_hash
+    Diagnosing --> Proposing : Candidate action ready
+
+    Proposing : Build ProposeAction payload
+    Proposing --> AwaitingVerdict : Send via Ingress Gateway (gRPC/mTLS)
+
+    AwaitingVerdict --> Completed : ArbiterVerdict == ALLOW\n(RPC Dispatched & Audited)
+    AwaitingVerdict --> BackoffReplan : REJECT_WITH_REASON\n&& retries < MAX_RETRIES
+    AwaitingVerdict --> Escalated : REJECT_WITH_REASON\n&& retries >= MAX_RETRIES
+    AwaitingVerdict --> Escalated : REJECT_SCHEMA_MISMATCH\n(Fail-Closed / Drift)
+    AwaitingVerdict --> Degraded : gRPC Timeout / LLM Error\n(SYS-REQ-006)
+
+    BackoffReplan : Wait retry_after_ms (if COOLDOWN_ACTIVE)
+    BackoffReplan : Increment retry counter
+    BackoffReplan : Select safer alternative action
+    BackoffReplan --> Proposing : Re-plan complete
+
+    Degraded : Surface DEGRADED advisory
+    Degraded : Preserve VM autonomy
+    Degraded --> Observing : Transport / Stream Recovered
+
+    Escalated : Emit operator advisory
+    Escalated : Bounded stop (no actuation)
+    Escalated --> Idle : Reset / Acknowledge
+
+    Completed : Verify post-state trend (e.g., cooling)
+    Completed --> Idle : Ready for next event
+}
+
+state "Safety Arbiter Guardrail State (Ubuntu VM - C++20)" as ArbiterState {
+    [*] --> Ready
+
+    Ready --> Evaluating : Validated ProposeAction received
+    Evaluating : Run ordered short-circuit rules:\n1. Allowlist/Bounds  2. Rate/Cooldown\n3. Velocity/Gear  4. Thermal/Hysteresis\n5. Snapshot Freshness
+
+    Evaluating --> Ready : REJECT_WITH_REASON\n(Log reason_code + retry_after_ms)
+    Evaluating --> Dispatching : ALLOW Verdict (ARB-REQ-008)
+
+    Dispatching : Invoke vsomeip::client::send()
+    Dispatching : Await RPC Ack / Post-State
+    Dispatching --> CooldownActive : Actuation Succeeded\n(e.g., RequestMode)
+
+    CooldownActive : Timer running (e.g., 10s window)
+    CooldownActive : Reject duplicate RequestMode\nwith COOLDOWN_ACTIVE (Scenario S4)
+    CooldownActive --> Ready : Cooldown timer expired
+}
+
+@enduml

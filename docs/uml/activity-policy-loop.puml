@@ -1,0 +1,50 @@
+@startuml ArbiterSDV_Activity
+' ArbiterSDV — Step 2: UML Activity Flowchart (Policy Evaluation & Re-plan Loop)
+' References: SYS-REQ-005..011, IF-REQ-002..004, ARB-REQ-001..008, SWR-ARB-001..003, SWR-AGT-001
+
+title ArbiterSDV — Policy Evaluation & Re-plan Activity Flowchart
+
+start
+:Observe Snapshot & Check Freshness\n(ARB-REQ-007: age <= 500ms);
+repeat
+  :Orchestrator Agent Diagnose & ProposeAction\n(SWR-AGT-001, IF-REQ-002);
+
+  if (Authentication & schema_hash Match?\nSYS-REQ-007, SWR-ARB-001) then (yes)
+    :ARB-REQ-001: Short-Circuit Pipeline;
+
+    if (Allowlist & Argument Bounds OK?\nARB-REQ-002) then (yes)
+      if (Rate Cap & Cooldown OK?\nARB-REQ-003) then (yes)
+        if (Velocity / Gear Gate OK?\nARB-REQ-004, Scenario S3) then (yes)
+          if (Thermal & Hysteresis OK?\nARB-REQ-005, ARB-REQ-006, Scenario S1) then (yes)
+            :ALLOW Verdict (ARB-REQ-008);
+            :Dispatch vsomeip RPC on Virtual Machine;
+            :Append JSONL Audit + SHA-256\n(SYS-REQ-005, IF-REQ-004);
+            stop
+          else (no)
+            :REJECT_WITH_REASON\n(THERMAL / HYSTERESIS);
+          endif
+        else (no)
+          :REJECT_WITH_REASON\n(VELOCITY_GATE);
+        endif
+      else (no)
+        :REJECT_WITH_REASON\n+ retry_after_ms;
+      endif
+    else (no)
+      :REJECT_WITH_REASON\n(ALLOWLIST / BOUNDS);
+    endif
+
+    :Write Audit Rejection Record;
+  else (no)
+    :Fail-Closed: REJECT_SCHEMA_MISMATCH\n(No RPC Dispatch);
+    stop
+  endif
+
+  if (retries < MAX_RETRIES?) then (yes)
+    :Backoff retry_after_ms & Re-plan\n(SWR-AGT-001);
+  else (no)
+    :Escalate to Operator Advisory\n(DEGRADED / Bounded Stop);
+    stop
+  endif
+repeat while (Retry proposal)
+
+@enduml

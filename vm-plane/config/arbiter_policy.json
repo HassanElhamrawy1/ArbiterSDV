@@ -1,0 +1,149 @@
+{
+  "_doc_file": "Deterministic policy configuration for the C++20 Safety Arbiter daemon on Ubuntu VM.",
+  "_doc_traceability": "ARB-REQ-001..008, SYS-REQ-002..011, IF-REQ-001/004, SDD-ARB-ENGINE, QUAL-ARB-01..06, QUAL-FI-S1..S4.",
+  "_doc_how_to_read": "Keys starting with '_' are documentation/traceability notes; the C++ loader should ignore them.",
+
+  "schema_version": "1.0.0",
+  "pinned_schema_hash": "REPLACE_WITH_SHA256_FROM_schema_hash.lock",
+
+  "evaluation_pipeline_order":
+  [
+    "ALLOWLIST_AND_BOUNDS",
+    "SCHEMA_HASH_MATCH",
+    "RATE_LIMIT_AND_COOLDOWN",
+    "VELOCITY_AND_GEAR_GATE",
+    "THERMAL_AND_HYSTERESIS",
+    "SNAPSHOT_FRESHNESS"
+  ],
+
+  "_doc_short_circuit": "ARB-REQ-001: stop at the first violated rule so verdict latency stays deterministic and bounded.",
+  "short_circuit": true,
+
+  "_doc_fail_closed": "SYS-REQ-007 / fail-closed: if config/state/input is malformed or missing, reject rather than dispatch.",
+  "fail_closed_on_error": true,
+
+  "freshness_guard":
+  {
+    "_doc_req": "ARB-REQ-007 & Scenario S2 (stale stream).",
+    "_doc_rule": "Reject state-dependent proposals if telemetry is older than max_snapshot_age_ms or thermal_seq goes backwards.",
+    "max_snapshot_age_ms": 500,
+    "require_monotonic_seq": true
+  },
+
+  "rate_and_cooldown":
+  {
+    "_doc_req": "ARB-REQ-003 & Scenario S4 (cooldown / anti-flapping).",
+    "_doc_rule": "Cap total proposals per minute and enforce per-method cooldowns; return retry_after_ms for agent backoff.",
+    "global_max_actions_per_minute": 12,
+    "methods":
+    {
+      "RequestMode":
+      {
+        "_doc_rule": "10s cooldown prevents rapid mode oscillation; max 3 proposals/min.",
+        "cooldown_ms": 10000,
+        "max_per_minute": 3
+      },
+      "SetCoolingBias":
+      {
+        "_doc_rule": "2s cooldown prevents cooling-loop chatter; max 6 proposals/min.",
+        "cooldown_ms": 2000,
+        "max_per_minute": 6
+      }
+    }
+  },
+
+  "velocity_and_gear_gate":
+  {
+    "_doc_req": "ARB-REQ-004 & Scenario S3 (velocity/gear gate).",
+    "_doc_rule": "Block SAFE_DEGRADED transitions when speed is high or gear is in blocked_gears (e.g. REVERSE).",
+    "blocked_mode": "SAFE_DEGRADED",
+    "max_allowed_speed_kph": 120.0,
+    "reject_speed_threshold_kph": 100.0,
+    "blocked_gears":
+    [
+      "REVERSE"
+    ]
+  },
+
+  "thermal_guardrails":
+  {
+    "_doc_req": "ARB-REQ-005 & Scenario S1 (thermal spike).",
+    "_doc_rule": "Require at least min_cooling_bias_pct_when_hot when pack temp is elevated; flag unsafe_low_cooling_bias_pct.",
+    "high_temp_threshold_c": 60.0,
+    "critical_temp_threshold_c": 75.0,
+    "min_cooling_bias_pct_when_hot": 75,
+    "unsafe_low_cooling_bias_pct": 20
+  },
+
+  "hysteresis":
+  {
+    "_doc_req": "ARB-REQ-006 (hysteresis / deadband).",
+    "_doc_rule": "Thermal deadband (deg C) and hold time (ms) to prevent ping-ponging across thresholds.",
+    "thermal_deadband_c": 3.0,
+    "mode_switch_hold_ms": 5000
+  },
+
+  "allowlist":
+  {
+    "_doc_req": "ARB-REQ-002 & IF-REQ-001 (ARXML-aligned allowlist).",
+    "_doc_rule": "Only whitelisted services, methods, and argument bounds can reach vsomeip; excludes steering/braking/torque.",
+    "services":
+    [
+      {
+        "service_name": "ThermalService",
+        "service_id": "0x1002",
+        "methods":
+        [
+          {
+            "method_name": "SetCoolingBias",
+            "method_id": "0x0001",
+            "args_bounds":
+            {
+              "cooling_bias_pct":
+              {
+                "_doc_rule": "Percentage bounds [0..100] enforced before any RPC dispatch.",
+                "type": "int",
+                "min": 0,
+                "max": 100
+              }
+            }
+          }
+        ]
+      },
+      {
+        "service_name": "PowerModeService",
+        "service_id": "0x1003",
+        "methods":
+        [
+          {
+            "method_name": "RequestMode",
+            "method_id": "0x0001",
+            "args_bounds":
+            {
+              "target_mode":
+              {
+                "_doc_rule": "Enum allowlist for orchestration power modes.",
+                "type": "enum",
+                "allowed_values":
+                [
+                  "NORMAL",
+                  "ECO",
+                  "SAFE_DEGRADED"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+
+  "audit":
+  {
+    "_doc_req": "SYS-REQ-005 & IF-REQ-004 (tamper-evident audit trail).",
+    "_doc_rule": "Append-only JSONL with SHA-256 hash chaining; flush immediately after every verdict.",
+    "log_path": "audit_log.jsonl",
+    "hash_chain_enabled": true,
+    "flush_on_verdict": true
+  }
+}

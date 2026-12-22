@@ -1,0 +1,84 @@
+@startuml ArbiterSDV_Component_Deployment
+' ArbiterSDV — Detailed UML Component & Deployment Diagram
+' References: SYS-REQ-001..007, IF-REQ-001..004, SWR-SOA-001..002, SWR-ARB-001..003, SWR-PAR-001, SWR-AGT-001..002
+' Architecture Modules: ARCH-VM-SOA, ARCH-VM-GW, ARCH-VM-ARB, ARCH-VM-AUD, ARCH-SH-PAR, ARCH-MAC-AGT, ARCH-MAC-RES
+
+title ArbiterSDV — Detailed Component & Deployment Architecture (Zero-Trust Domain Separation)
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+node "Shared Contract Plane (Build-Time / Git)" as ContractPlane #EBF2F7 {
+    artifact "ARXML Subset\n(vehicle_state, thermal,\npower_mode, diagnostics)" as ArxmlFiles
+    artifact "gRPC Contract\n(contracts/proto/arbiter.proto)" as ProtoFile
+    artifact "schema_hash.lock\n(SHA-256 Pinning)" as HashLock
+    component "ARXML-to-Tool Parser\n(ARCH-SH-PAR / SDD-PAR-SCHEMA)" as ArxmlParser
+}
+
+node "MacBook Host — Agentic AI Plane (Python / LangGraph)" as MacHost #F8FAFC {
+    component "Dynamic Tool Registry\n(arxml_tool_registry.py)" as ToolRegistry
+    component "Orchestrator Agent\n(ARCH-MAC-AGT / SDD-AGT-LOOP)" as OrchestratorAgent
+    component "Resilience Wrapper\n(ARCH-MAC-RES / SDD-AGT-RESILIENCE)\nDeadlines, Backoff, Circuit Breaker" as ResilienceWrapper
+    cloud "External / Local LLM\n(Non-Deterministic Reasoning)" as LLM
+}
+
+node "Ubuntu VM — Deterministic Vehicle & Safety Plane (C++20)" as UbuntuVM #FDF2F2 {
+    package "Safety Arbiter Daemon (Zero-Trust Gatekeeper)" as ArbiterPackage #FFFFFF {
+        component "Ingress Gateway\n(ARCH-VM-GW / SDD-GW-AUTH)\ngRPC + mTLS/Token + schema_hash Check" as IngressGateway
+        component "Policy Evaluator\n(ARCH-VM-ARB / SDD-ARB-ENGINE)\nARB-REQ-001..008 Short-Circuit Pipeline" as PolicyEvaluator
+        component "SOME/IP RPC Dispatcher\n(SDD-ARB-DISPATCH)\nDispatches ONLY on ALLOW" as RpcDispatcher
+        component "Audit Logger\n(ARCH-VM-AUD / SDD-AUD-WRITER)\nAppend-Only JSONL + SHA-256 Chain" as AuditLogger
+        artifact "arbiter_policy.json\n(Allowlist, Bounds, Cooldowns, Hysteresis)" as PolicyConfig
+    }
+
+    package "Adaptive Service Plane (ARCH-VM-SOA / vsomeip)" as ServicePlane #FFFFFF {
+        component "VehicleStateService\n(Service ID: 0x1001)" as VehicleStateService
+        component "ThermalService\n(Service ID: 0x1002)" as ThermalService
+        component "PowerModeService\n(Service ID: 0x1003)" as PowerModeService
+        component "DiagnosticsService\n(Service ID: 0x1004)" as DiagnosticsService
+        artifact "vsomeip.json\n(Service Discovery & Static ACLs)" as VsomeipConfig
+    }
+
+    database "audit_log.jsonl\n(Immutable Trace Trail)" as AuditFile
+}
+
+' Contract Plane Flows
+ArxmlFiles --> ArxmlParser : parses
+ProtoFile --> ArxmlParser : aligns IDs
+ArxmlParser --> HashLock : generates
+ArxmlParser --> ToolRegistry : exports typed tools + bounds
+HashLock --> IngressGateway : pinned verification (SYS-REQ-007)
+HashLock --> ToolRegistry : pinned verification
+
+' Agentic AI Plane Flows
+ToolRegistry --> OrchestratorAgent : binds tools
+OrchestratorAgent <--> LLM : diagnose & propose
+OrchestratorAgent --> ResilienceWrapper : wraps outbound calls
+ResilienceWrapper --> IngressGateway : gRPC + mTLS\nProposeAction (IF-REQ-002)
+IngressGateway --> ResilienceWrapper : ArbiterVerdict (IF-REQ-003)
+
+' Safety Arbiter Internal Flows
+PolicyConfig --> PolicyEvaluator : loads at startup
+IngressGateway --> PolicyEvaluator : validated request
+PolicyEvaluator --> RpcDispatcher : ALLOW verdict ONLY (ARB-REQ-008)
+PolicyEvaluator --> AuditLogger : logs verdict & reason_code
+RpcDispatcher --> AuditLogger : logs dispatch status & post_state_hash
+AuditLogger --> AuditFile : append-only write
+
+' SOA Plane Flows
+VsomeipConfig --> ServicePlane : enforces ACLs & SD
+RpcDispatcher --> VehicleStateService : vsomeip RPC
+RpcDispatcher --> ThermalService : vsomeip RPC
+RpcDispatcher --> PowerModeService : vsomeip RPC
+RpcDispatcher --> DiagnosticsService : vsomeip RPC
+
+ServicePlane --> OrchestratorAgent : telemetry eventgroups (EG_01..04)\n+ seq_counter + timestamp (10 Hz)
+
+note bottom of PolicyEvaluator
+  Core Principle:
+  Non-deterministic AI proposes;
+  deterministic C++ policy disposes.
+  If LLM drops or times out, Ubuntu VM
+  services continue uninterrupted.
+end note
+
+@enduml
