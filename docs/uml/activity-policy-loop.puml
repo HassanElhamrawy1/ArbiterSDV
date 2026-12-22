@@ -1,50 +1,72 @@
-@startuml ArbiterSDV_Activity
-' ArbiterSDV — Step 2: UML Activity Flowchart (Policy Evaluation & Re-plan Loop)
-' References: SYS-REQ-005..011, IF-REQ-002..004, ARB-REQ-001..008, SWR-ARB-001..003, SWR-AGT-001
+@startuml
+title ArbiterSDV - Deterministic Policy Evaluation Loop (ARB-REQ-001)
 
-title ArbiterSDV — Policy Evaluation & Re-plan Activity Flowchart
+skinparam shadowing false
+skinparam roundcorner 6
+skinparam defaultFontName Helvetica
+skinparam activity {
+  BackgroundColor #F8FAFC
+  BorderColor #334155
+  FontColor #0F172A
+  DiamondBackgroundColor #FEF9C3
+  DiamondBorderColor #CA8A04
+  ArrowColor #475569
+}
 
 start
-:Observe Snapshot & Check Freshness\n(ARB-REQ-007: age <= 500ms);
-repeat
-  :Orchestrator Agent Diagnose & ProposeAction\n(SWR-AGT-001, IF-REQ-002);
 
-  if (Authentication & schema_hash Match?\nSYS-REQ-007, SWR-ARB-001) then (yes)
-    :ARB-REQ-001: Short-Circuit Pipeline;
+:Receive ProposeAction over gRPC\n(trace_id, schema_hash, service_id, method_id, args_json, observed_snapshot);
 
-    if (Allowlist & Argument Bounds OK?\nARB-REQ-002) then (yes)
-      if (Rate Cap & Cooldown OK?\nARB-REQ-003) then (yes)
-        if (Velocity / Gear Gate OK?\nARB-REQ-004, Scenario S3) then (yes)
-          if (Thermal & Hysteresis OK?\nARB-REQ-005, ARB-REQ-006, Scenario S1) then (yes)
-            :ALLOW Verdict (ARB-REQ-008);
-            :Dispatch vsomeip RPC on Virtual Machine;
-            :Append JSONL Audit + SHA-256\n(SYS-REQ-005, IF-REQ-004);
+if (1. Auth & Allowlist OK?\n[SYS-REQ-002 / ARB-REQ-002]\n- Valid mTLS/token?\n- Service/method in allowlist?\n- Args inside bounds?) then (yes)
+
+  if (2. schema_hash matches lock?\n[SYS-REQ-007]\nCompare against contracts/schema_hash.lock) then (yes)
+
+    if (3. Rate Limit & Cooldown OK?\n[ARB-REQ-003 / S4]\n- Global cap <= 12/min?\n- Method cooldown elapsed?) then (yes)
+
+      if (4. Velocity & Gear Gate OK?\n[ARB-REQ-004 / S3]\n- Not SAFE_DEGRADED above threshold\n  or in REVERSE?) then (yes)
+
+        if (5. Thermal & Hysteresis OK?\n[ARB-REQ-005 / ARB-REQ-006 / S1]\n- cooling_bias >= 75% when hot?\n- Deadband & hold timer respected?) then (yes)
+
+          if (6. Snapshot Freshness OK?\n[ARB-REQ-007 / S2]\n- snapshot_age_ms <= 500?\n- thermal_seq monotonic?) then (yes)
+
+            :Decision = ALLOW;
+            :Dispatch SOME/IP RPC via vsomeip;
+            :Capture effective_state_snapshot;
+            :Append ALLOW record + audit_hash\nto audit_log.jsonl;
+            :Return ArbiterVerdict\n(ALLOW, dispatch_status);
             stop
+
           else (no)
-            :REJECT_WITH_REASON\n(THERMAL / HYSTERESIS);
+            :Decision = REJECT_WITH_REASON\nreason_code = STALE_SNAPSHOT;
           endif
+
         else (no)
-          :REJECT_WITH_REASON\n(VELOCITY_GATE);
+          :Decision = REJECT_WITH_REASON\nreason_code = THERMAL_GUARDRAIL;
         endif
+
       else (no)
-        :REJECT_WITH_REASON\n+ retry_after_ms;
+        :Decision = REJECT_WITH_REASON\nreason_code = VELOCITY_GATE;
       endif
+
     else (no)
-      :REJECT_WITH_REASON\n(ALLOWLIST / BOUNDS);
+      :Decision = REJECT_WITH_REASON\nreason_code = COOLDOWN_ACTIVE\n(include retry_after_ms);
     endif
 
-    :Write Audit Rejection Record;
   else (no)
-    :Fail-Closed: REJECT_SCHEMA_MISMATCH\n(No RPC Dispatch);
-    stop
+    :Decision = REJECT_SCHEMA_MISMATCH\n(Fail-Closed: contract drift);
   endif
 
-  if (retries < MAX_RETRIES?) then (yes)
-    :Backoff retry_after_ms & Re-plan\n(SWR-AGT-001);
-  else (no)
-    :Escalate to Operator Advisory\n(DEGRADED / Bounded Stop);
-    stop
-  endif
-repeat while (Retry proposal)
+else (no)
+  :Decision = UNAUTHENTICATED\nor ALLOWLIST_DENIED;
+endif
 
+note right
+  Short-circuit evaluation:
+  Stops at the first violated rule.
+  Zero SOME/IP calls on any rejection.
+end note
+
+:Append rejection + reason_code\nto audit_log.jsonl;
+:Return ArbiterVerdict to Agent\n(for bounded re-plan);
+stop
 @enduml

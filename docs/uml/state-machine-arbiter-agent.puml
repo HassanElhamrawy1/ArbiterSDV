@@ -1,67 +1,35 @@
-@startuml ArbiterSDV_State_Machine
-' ArbiterSDV — Detailed UML State Machine Diagram
-' Covers Orchestrator Agent Re-planning Lifecycle & Safety Arbiter Cooldown/Hysteresis Guards
-' References: SYS-REQ-004, SYS-REQ-006..011, ARB-REQ-003..008, SWR-AGT-001..002
+@startuml
+title ArbiterSDV - Agent and Arbiter State Machine
 
-title ArbiterSDV — Orchestrator Agent & Safety Arbiter State Machine
 skinparam shadowing false
+skinparam roundcorner 6
+skinparam defaultFontName Helvetica
 
-state "Orchestrator Agent Lifecycle (MacBook - LangGraph)" as AgentState {
-    [*] --> Idle
-
-    Idle --> Observing : Telemetry Event / Fault (S1-S4)
-    Observing : Subscribe to EG_01..04
-    Observing : Read VehicleState & Thermal snapshots
-
-    Observing --> Diagnosing : Snapshot Fresh (age <= 500ms)
-    Observing --> Degraded : Stream STALE / Missing (Scenario S2)
-
-    Diagnosing : Correlate fault context
-    Diagnosing : Assign trace_id & schema_hash
-    Diagnosing --> Proposing : Candidate action ready
-
-    Proposing : Build ProposeAction payload
-    Proposing --> AwaitingVerdict : Send via Ingress Gateway (gRPC/mTLS)
-
-    AwaitingVerdict --> Completed : ArbiterVerdict == ALLOW\n(RPC Dispatched & Audited)
-    AwaitingVerdict --> BackoffReplan : REJECT_WITH_REASON\n&& retries < MAX_RETRIES
-    AwaitingVerdict --> Escalated : REJECT_WITH_REASON\n&& retries >= MAX_RETRIES
-    AwaitingVerdict --> Escalated : REJECT_SCHEMA_MISMATCH\n(Fail-Closed / Drift)
-    AwaitingVerdict --> Degraded : gRPC Timeout / LLM Error\n(SYS-REQ-006)
-
-    BackoffReplan : Wait retry_after_ms (if COOLDOWN_ACTIVE)
-    BackoffReplan : Increment retry counter
-    BackoffReplan : Select safer alternative action
-    BackoffReplan --> Proposing : Re-plan complete
-
-    Degraded : Surface DEGRADED advisory
-    Degraded : Preserve VM autonomy
-    Degraded --> Observing : Transport / Stream Recovered
-
-    Escalated : Emit operator advisory
-    Escalated : Bounded stop (no actuation)
-    Escalated --> Idle : Reset / Acknowledge
-
-    Completed : Verify post-state trend (e.g., cooling)
-    Completed --> Idle : Ready for next event
+state "Agent Plane (MacBook)" as AGENT_SM {
+  [*] --> IDLE
+  IDLE --> OBSERVING : new goal
+  OBSERVING --> PROPOSING : snapshot ready
+  PROPOSING --> WAITING_VERDICT : gRPC ProposeAction
+  WAITING_VERDICT --> IDLE : ALLOW
+  WAITING_VERDICT --> BACKOFF : REJECT_WITH_REASON
+  BACKOFF --> OBSERVING : retry_after_ms elapsed
+  WAITING_VERDICT --> HALTED_DRIFT : REJECT_SCHEMA_MISMATCH
 }
 
-state "Safety Arbiter Guardrail State (Ubuntu VM - C++20)" as ArbiterState {
-    [*] --> Ready
-
-    Ready --> Evaluating : Validated ProposeAction received
-    Evaluating : Run ordered short-circuit rules:\n1. Allowlist/Bounds  2. Rate/Cooldown\n3. Velocity/Gear  4. Thermal/Hysteresis\n5. Snapshot Freshness
-
-    Evaluating --> Ready : REJECT_WITH_REASON\n(Log reason_code + retry_after_ms)
-    Evaluating --> Dispatching : ALLOW Verdict (ARB-REQ-008)
-
-    Dispatching : Invoke vsomeip::client::send()
-    Dispatching : Await RPC Ack / Post-State
-    Dispatching --> CooldownActive : Actuation Succeeded\n(e.g., RequestMode)
-
-    CooldownActive : Timer running (e.g., 10s window)
-    CooldownActive : Reject duplicate RequestMode\nwith COOLDOWN_ACTIVE (Scenario S4)
-    CooldownActive --> Ready : Cooldown timer expired
+state "Safety Plane (Ubuntu VM)" as ARB_SM {
+  [*] --> READY
+  READY --> VERIFY_CONTRACT : request arrived
+  VERIFY_CONTRACT --> EVALUATE_POLICY : auth and hash OK
+  VERIFY_CONTRACT --> AUDIT_FAIL_CLOSED : drift or auth fail
+  EVALUATE_POLICY --> DISPATCH_SOMEIP : all ARB-REQ pass
+  EVALUATE_POLICY --> AUDIT_REJECT : rule violation
+  DISPATCH_SOMEIP --> AUDIT_ALLOW : vsomeip ACK
+  AUDIT_ALLOW --> READY : return ALLOW
+  AUDIT_REJECT --> READY : return REJECT
+  AUDIT_FAIL_CLOSED --> LOCKED : return fail-closed
+  note right of LOCKED
+    No auto-retry. Needs
+    contract sync and restart.
+  end note
 }
-
 @enduml
