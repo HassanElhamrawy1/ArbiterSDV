@@ -1,0 +1,28 @@
+{
+  "schema_lock_version": "1.0.0",
+  "algorithm": "sha256",
+  "generated_at_utc": "2026-12-23T15:34:14.497250+00:00",
+  "schema_hash": "a5830a15e3bc8fcde539f87d68e2f8a119a53cbe5081acd93463fab4499b0e5f",
+  "contract_files": [
+    {
+      "path": "contracts/arxml/diagnostics.arxml",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "contracts/arxml/power_mode.arxml",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "contracts/arxml/thermal.arxml",
+      "sha256": "6fc90044b7f76c05f47ba7dfb8a56cfc2d1973d9cbb45939387b3ae07edf2a69"
+    },
+    {
+      "path": "contracts/arxml/vehicle_state.arxml",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "contracts/proto/arbiter.proto",
+      "sha256": "03e58124e9f4c5b7e8c38c52ed9101cc39b72020d59a10e5477698286c6539f0"
+    }
+  ]
+}

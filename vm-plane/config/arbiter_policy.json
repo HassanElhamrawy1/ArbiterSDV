@@ -4,7 +4,7 @@
   "_doc_how_to_read": "Keys starting with '_' are documentation/traceability notes; the C++ loader should ignore them.",
 
   "schema_version": "1.0.0",
-  "pinned_schema_hash": "REPLACE_WITH_SHA256_FROM_schema_hash.lock",
+  "pinned_schema_hash": "a5830a15e3bc8fcde539f87d68e2f8a119a53cbe5081acd93463fab4499b0e5f",
 
   "evaluation_pipeline_order":
   [

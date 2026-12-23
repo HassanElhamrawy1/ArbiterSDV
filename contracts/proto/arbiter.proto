@@ -1,104 +1,155 @@
 /*
- * ============================================================================
- * File: contracts/proto/arbiter.proto
- * Project: ArbiterSDV (ARXML-Driven Agentic SDV Orchestrator)
- * Purpose: Canonical gRPC / Protobuf wire contract between the Agentic AI plane
- *          (MacBook - Python/LangGraph) and the Zero-Trust Safety Arbiter
- *          (Ubuntu VM - C++20/vsomeip).
- * Traceability:
- *   - IF-REQ-002: ProposeAction payload contract
- *   - IF-REQ-003: ArbiterVerdict response contract
- *   - IF-REQ-004: Audit record correlation fields (trace_id, schema_hash, etc.)
- *   - SYS-REQ-007: Fail-closed schema_hash drift protection
- * ============================================================================
+ * gRPC (gRPC Remote Procedure Calls) contract between the Python LangGraph agent
+ * (MacBook, proposal-only) and the C++20 safety arbiter (Ubuntu VM, vsomeip).
+ * Field numbers (= 1, = 2, ...) are wire tags, not defaults; never reuse them.
+ * Req refs: IF-REQ-002..004, SYS-REQ-002/007, ARB-REQ-001/007, SWR-AGT-002.
  */
 
 syntax = "proto3";
 
-/* Shared namespace so generated C++ and Python stubs match without collisions. */
+/* Versioned namespace so C++ (arbitersdv::v1) and Python stubs stay isolated. */
 package arbitersdv.v1;
 
 /*
- * Deterministic decision outcomes returned by the VM Ingress/Arbiter layer.
- * Keep values explicit so unknown/corrupted wire states never default to ALLOW.
+ * Outcome returned by the VM arbiter. Zero must stay unspecified/unsafe in
+ * proto3 so missing or zero-initialized wire data fails closed instead of ALLOW.
  */
-enum Decision 
+enum Decision
 {
-  DECISION_UNSPECIFIED = 0;     /* Invalid/missing decision; must fail closed. */
-  ALLOW = 1;                    /* Passed all ARB-REQ gates; RPC dispatched. */
-  REJECT_WITH_REASON = 2;       /* Policy/guardrail rejection; agent may re-plan. */
-  REJECT_SCHEMA_MISMATCH = 3;   /* SYS-REQ-007: schema_hash drift; fail closed. */
-  UNAUTHENTICATED = 4;          /* SYS-REQ-002: mTLS/token check failed. */
+  /* Default/corrupt state; always treat as rejected. */
+  DECISION_UNSPECIFIED = 0;
+
+  /* Passed auth, schema hash, and all policy gates. */
+  ALLOW = 1;
+
+  /* Policy/gate failure; agent can back off and re-plan. */
+  REJECT_WITH_REASON = 2;
+
+  /* Hash drift vs lock/policy; halt until synced. */
+  REJECT_SCHEMA_MISMATCH = 3;
+
+  /* Failed mTLS (Mutual TLS, who are you?) or ACL (Access Control List, what is allowed). */
+  UNAUTHENTICATED = 4;
 }
 
-/*
- * Point-in-time vehicle state observed by the agent and/or verified by the VM.
- * Used to enforce freshness/E2E checks (ARB-REQ-007) and post-action diffing.
- */
-message TelemetrySnapshot 
+/* Point-in-time vehicle telemetry used for safety checks and audit correlation. */
+message TelemetrySnapshot
 {
-  string gear_state = 1;          /* e.g., PARK, DRIVE, REVERSE, NEUTRAL */
-  double speed_kph = 2;           /* Vehicle speed used by velocity gates (S3) */
-  double pack_temp_c = 3;         /* Thermal telemetry used by cooling rules (S1) */
-  uint64 snapshot_age_ms = 4;     /* Age at evaluation time; policy checks <= 500ms */
-  uint32 thermal_seq = 5;         /* Monotonic sequence counter to detect stale/replay */
-  string state_hash = 6;          /* Digest of snapshot for audit correlation */
+  /* Uppercase token (PARK/NEUTRAL/DRIVE/REVERSE); normalize & allowlist in C++. */
+  string gear_state = 1;
+
+  /* Vehicle speed; blocks unsafe mode changes above threshold. */
+  double speed_kph = 2;
+
+  /* Pack/coolant temp (C); checked by thermal guardrails & hysteresis. */
+  double pack_temp_c = 3;
+
+  /* Age at evaluation time; stale readings fail closed. */
+  uint64 snapshot_age_ms = 4;
+
+  /* Monotonic counter to catch replays or out-of-order samples. */
+  uint32 thermal_seq = 5;
+
+  /* SHA-256 (Secure Hash Algorithm 256-bit) digest for audit log integrity. */
+  string state_hash = 6;
 }
 
-/*
- * Request sent from MacBook LangGraph agent to Ubuntu VM Ingress Gateway.
- * Represents a *proposal* only—never direct execution authority.
- */
-message ProposeAction 
+/* Proposal submitted by the agent; carries intent only, never direct execution rights. */
+message ProposeAction
 {
-  string trace_id = 1;            /* End-to-end correlation ID across logs & RPCs */
-  string schema_hash = 2;         /* Pinned SHA-256 of ARXML/tool contract (lock) */
-  string agent_id = 3;            /* Caller identity for ACL / audit attribution */
-  string timestamp_utc = 4;       /* ISO-8601 UTC creation timestamp */
-  uint32 service_id = 5;          /* SOME/IP Service ID (e.g., 0x1001..0x1004) */
-  uint32 method_id = 6;           /* SOME/IP Method ID aligned with ARXML */
-  string method_name = 7;         /* Human-readable diagnostic label */
-  string args_json = 8;           /* JSON-encoded arguments validated against bounds */
-  uint32 retry_attempt = 9;       /* Current re-plan/retry count (bounded by agent) */
-  TelemetrySnapshot observed_snapshot = 10; /* State snapshot agent reasoned over */
+  /* End-to-end correlation ID across gRPC, arbiter, and audit log. */
+  string trace_id = 1;
+
+  /* Contract hash from scripts/gen_schema_hash.py; checked first. */
+  string schema_hash = 2;
+
+  /* Caller identity for ACL and audit attribution. */
+  string agent_id = 3;
+
+  /* Proposal creation time in ISO-8601 UTC. */
+  string timestamp_utc = 4;
+
+  /* SOME/IP service ID from ARXML/policy (e.g. 0x1002). */
+  uint32 service_id = 5;
+
+  /* SOME/IP method ID; always authorize by ID, not name. */
+  uint32 method_id = 6;
+
+  /* Debug/log label only. */
+  string method_name = 7;
+
+  /* JSON (JavaScript Object Notation) args validated against bounds. */
+  string args_json = 8;
+
+  /* Retry counter to keep re-planning bounded. */
+  uint32 retry_attempt = 9;
+
+  /* Telemetry the agent saw when building this proposal. */
+  TelemetrySnapshot observed_snapshot = 10;
 }
 
-/*
- * Deterministic verdict returned after gateway auth, hash check, and policy
- * evaluation (and optional SOME/IP dispatch when decision == ALLOW).
- */
-message ArbiterVerdict 
+/* Deterministic response from the arbiter after running (or short-circuiting) policy checks. */
+message ArbiterVerdict
 {
-  string trace_id = 1;            /* Echoes ProposeAction.trace_id */
-  string schema_hash = 2;         /* Active VM contract hash for drift detection */
-  Decision decision = 3;          /* Policy/auth outcome */
-  string reason_code = 4;         /* Machine-readable rule ID (e.g., VELOCITY_GATE) */
-  string detail = 5;              /* Concise diagnostic explanation for re-planning */
-  uint32 retry_after_ms = 6;      /* Cooldown/backoff hint (e.g., S4 cooldown) */
-  string dispatch_status = 7;     /* e.g., NOT_DISPATCHED, SENT, ACKED, FAILED */
-  string audit_hash = 8;          /* SHA-256 chain reference in audit_log.jsonl */
-  TelemetrySnapshot effective_state_snapshot = 9; /* Post-action VM state (if any) */
+  /* Matches ProposeAction.trace_id. */
+  string trace_id = 1;
+
+  /* Pinned hash on the VM so drift shows up right away. */
+  string schema_hash = 2;
+
+  /* Final verdict. */
+  Decision decision = 3;
+
+  /* Stable rule code (e.g. VELOCITY_GATE, STALE_SNAPSHOT). */
+  string reason_code = 4;
+
+  /* Short explanation to help the agent re-plan. */
+  string detail = 5;
+
+  /* Minimum backoff before retrying (mainly rate-limit/cooldown). */
+  uint32 retry_after_ms = 6;
+
+  /* NOT_DISPATCHED on reject; otherwise SENT, ACKED, or FAILED. */
+  string dispatch_status = 7;
+
+  /* Hash-chain link in audit_log.jsonl. */
+  string audit_hash = 8;
+
+  /* Post-action VM state when available. */
+  TelemetrySnapshot effective_state_snapshot = 9;
 }
 
-/* Lightweight readiness probe for resilience/circuit-breaker checks (SWR-AGT-002). */
-message HealthRequest 
+message HealthRequest
 {
+  /* Caller identifier for diagnostics. */
   string caller_id = 1;
 }
 
-message HealthResponse 
+/*
+ * Readiness check before proposing. Do not overwrite local schema_hash.lock
+ * from active_schema_hash; use it only to trip a local drift/circuit-breaker halt.
+ */
+message HealthResponse
 {
+  /* Daemon ready to accept proposals. */
   bool ok = 1;
-  string plane_status = 2;        /* e.g., READY, DEGRADED */
-  string active_schema_hash = 3;  /* Lets agent detect drift before proposing */
+
+  /* READY, DEGRADED, or LOCKED (fail-closed). */
+  string plane_status = 2;
+
+  /* VM pinned hash for early drift detection. */
+  string active_schema_hash = 3;
 }
 
-/* RPC surface exposed by the Ubuntu VM Safety Arbiter daemon. */
-service SafetyArbiterService 
+/*
+ * Minimal unary RPC (Remote Procedure Call) surface to keep the trust boundary small.
+ * Transport must enforce mTLS + ACL before policy evaluation.
+ */
+service SafetyArbiterService
 {
-  /* Evaluates one proposal deterministically; dispatches SOME/IP only on ALLOW. */
+  /* Runs short-circuit policy checks; dispatches to vsomeip only on ALLOW. */
   rpc EvaluateProposal (ProposeAction) returns (ArbiterVerdict);
 
-  /* Reports VM arbiter health and pinned schema_hash. */
+  /* Read-only readiness check; must not mutate state, timers, or dispatch RPCs. */
   rpc HealthCheck (HealthRequest) returns (HealthResponse);
 }
