@@ -1,0 +1,4 @@
+.vscode/arxmlTree.customViews.json
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
